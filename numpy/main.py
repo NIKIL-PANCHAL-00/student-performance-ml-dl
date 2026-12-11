@@ -30,29 +30,6 @@ print("2D TOTAL ELEMENTS:", scores_2d.size)
 print("1D DATA TYPE:", student_1d.dtype)
 print("2D DATA TYPE:", scores_2d.dtype)
 
-# 3. Special Arrays (Placeholders & ML Weights ke liye - abhi is dataset ke liye zaroori nahi)
-# print("\n--- Special Arrays ---")
-# zeros = np.zeros((2, 3))
-# print("Zeros (2x3):\n", zeros)
-#
-# ones = np.ones((3, 6), dtype=int)
-# print("Ones (3x6):\n", ones)
-#
-# full_arr = np.full((2, 2), 100)  # Max possible score placeholder
-# print("Full (2x2 with 100):\n", full_arr)
-#
-# identity = np.eye(3)  # 3x3 Identity Matrix (3 subjects ke liye)
-# print("Identity Matrix (3x3):\n", identity)
-
-# 4. Sequences banana: arange vs linspace (abhi is dataset ke liye zaroori nahi)
-# print("\n--- Sequences ---")
-# # Student indices 0 se 10 tak step 2 ke saath (stop include nahi hota)
-# student_indices = np.arange(0, 10, 2)
-# print("arange (0 to 10, step 2):", student_indices)
-#
-# # Score range 0 se 100 ke beech 5 equal grade-bins (stop include hota hai)
-# score_bins = np.linspace(0, 100, 5)
-# print("linspace (0 to 100, 5 points):", score_bins)
 
 # ============================================================
 # Module 2: Indexing, Slicing & Boolean Masking
@@ -101,29 +78,15 @@ print("\n=== Module 3: Array Manipulation ===")
 y_2d = y.reshape(-1, 1)
 print("y original shape:", y.shape, "| y_2d shape:", y_2d.shape)
 
-# 2. flatten() vs ravel() (Images/CNNs ke liye zyada use hota hai - abhi zaroori nahi)
-# sample_2d = scores_2d[:2].copy()
-# flat_copy = sample_2d.flatten()  # Naya copy (safe)
-# ravel_view = sample_2d.ravel()   # View (fast)
-# print("Flattened first 2 students:", flat_copy)
-
 # 3. Transpose (.T) -> (1000, 3) ko (3, 1000) banana (har row ek subject)
 scores_T = scores_2d.T
 print("Original shape:", scores_2d.shape, "| Transposed shape:", scores_T.shape)
 
-# 4. Stacking & Splitting
-# batch1 = scores_2d[:500]
-# batch2 = scores_2d[500:]
-# combined_v = np.vstack((batch1, batch2))  # Multiple CSVs/batches jodne ke liye
-# print("vstack shape:", combined_v.shape)
 
 # Horizontal Stack: scores_2d ke side mein ek naya column (y_2d) jodne ke liye
 combined_h = np.hstack((X, y_2d))
 print("hstack (X + y_2d) shape:", combined_h.shape)
 
-# Splitting: 1000 students ko 4 equal batches mein todna (abhi zaroori nahi)
-# batches = np.split(scores_2d, 4)
-# print("Total batches:", len(batches), "| Each batch shape:", batches[0].shape)
 
 # ============================================================
 # Module 4: Math, Vectorization, Broadcasting & Axes
@@ -143,10 +106,6 @@ print("First 5 students averages (axis=1):", np.round(student_avgs[:5], 2))
 topper_idx = np.argmax(student_totals)
 print("Topper student index:", topper_idx, "| Total:", student_totals[topper_idx])
 
-# 2. Broadcasting demo (abhi zaroori nahi — Z-score mein broadcasting automatically use hoti hai)
-# bonus = np.array([2, 3, 5])  # Math +2, Reading +3, Writing +5
-# updated_scores = scores_2d + bonus
-# print("First student original:", scores_2d[0], "| With bonus:", updated_scores[0])
 
 # 3. Z-Score Standardization (ML model ke liye scaling - 1 line mein!)
 scores_scaled = (scores_2d - np.mean(scores_2d, axis=0)) / np.std(scores_2d, axis=0)
@@ -157,14 +116,7 @@ print("Scaled first 3 students:\n", np.round(scores_scaled[:3], 3))
 # ============================================================
 print("\n=== Module 5: Linear Algebra & np.random ===")
 
-# 1. Matrix Multiplication (@) demo (abhi zaroori nahi)
-# weights = np.array([0.4, 0.3, 0.3])
-# weighted_scores = scores_2d @ weights
-# print("First 5 students weighted scores:", np.round(weighted_scores[:5], 2))
 
-# 2. Euclidean Distance (np.linalg.norm) demo (abhi zaroori nahi)
-# dist = np.linalg.norm(scores_2d[0] - scores_2d[1])
-# print("Distance between Student 0 and Student 1:", round(dist, 2))
 
 # 3. Modern Random Generator: 80/20 Train-Test Split (ML ke liye)
 rng = np.random.default_rng(seed=42)
@@ -204,3 +156,76 @@ print("Gender distribution:", dict(zip(genders, counts)))
 # 4. Correlation Matrix (Math, Reading, Writing)
 corr_matrix = np.corrcoef(clean_scores.T)
 print("Correlation Matrix:\n", np.round(corr_matrix, 3))
+
+
+# ============================================================
+# Module 7: Dataset-Specific NumPy (IQR Outliers, Categories, Safe NaN & ML Pipeline)
+# ============================================================
+print("\n=== Module 7: Dataset-Specific NumPy (Complete) ===")
+
+# 1. Safe Numeric Loading (Empty string "" aane par bhi crash nahi hoga)
+raw_scores = np.char.strip(data[:, 5:], '"')
+safe_scores_num = np.where(raw_scores == "", "nan", raw_scores).astype(float)
+print("Safe Load NaN count:", int(np.sum(np.isnan(safe_scores_num))))
+
+# 2. Asli IQR Outlier Detection & Winsorizing (0-100 clip ke alawa real statistical bounds)
+iqr = q75 - q25
+lower_bound = q25 - 1.5 * iqr
+upper_bound = q75 + 1.5 * iqr
+outlier_mask = (clean_scores < lower_bound) | (clean_scores > upper_bound)
+print("IQR Lower Bounds [Math, Reading, Writing]:", np.round(lower_bound, 2))
+print("IQR Outliers count per subject:", np.sum(outlier_mask, axis=0))
+
+scores_no_outliers = np.clip(clean_scores, lower_bound, upper_bound)
+print("Min after IQR clip:", np.round(np.min(scores_no_outliers, axis=0), 2))
+
+# 3. All Categorical Columns Analysis, Group-wise Mean & Encoding
+cat_names = ["race/ethnicity", "parental education", "lunch", "test prep"]
+cats = np.char.strip(data[:, :5], '"')
+for idx, col_name in enumerate(cat_names, start=1):
+    vals, cnts = np.unique(cats[:, idx], return_counts=True)
+    print(f"{col_name} counts:", dict(zip(vals.tolist(), cnts.tolist())))
+
+# Group-wise Mean Comparison (Boolean Masking se)
+prep_col = cats[:, 4]
+for status in ["completed", "none"]:
+    grp_mean = np.mean(scores_no_outliers[prep_col == status], axis=0)
+    print(f"Mean scores (test prep = {status}):", np.round(grp_mean, 2))
+
+lunch_col = cats[:, 3]
+for ltype in ["standard", "free/reduced"]:
+    grp_mean = np.mean(scores_no_outliers[lunch_col == ltype], axis=0)
+    print(f"Mean scores (lunch = {ltype}):", np.round(grp_mean, 2))
+
+# Categorical Encoding (Label Encoding & One-Hot Encoding in pure NumPy)
+prep_labels, prep_encoded = np.unique(prep_col, return_inverse=True)
+race_labels, race_idx = np.unique(cats[:, 1], return_inverse=True)
+race_onehot = np.eye(len(race_labels), dtype=int)[race_idx]
+print("Prep Label Map:", dict(enumerate(prep_labels.tolist())), "| First 5:", prep_encoded[:5])
+print("Race One-Hot shape:", race_onehot.shape, "| First row:", race_onehot[0])
+
+# 4. Leakage-Free Train/Test Scaling (Sirf X_train ke mean/std se dono scale honge)
+train_mean = np.mean(X_train, axis=0)
+train_std = np.std(X_train, axis=0)
+X_train_scaled = (X_train - train_mean) / train_std
+X_test_scaled = (X_test - train_mean) / train_std
+print("X_train_scaled mean (~0):", np.round(np.mean(X_train_scaled, axis=0), 4))
+print("X_test_scaled mean:", np.round(np.mean(X_test_scaled, axis=0), 4))
+
+# 5. Sorting (Top-5 & Bottom-5) + Linear Algebra (@ & Linear Regression)
+sorted_idx = np.argsort(student_totals)
+print("Bottom-5 student totals:", student_totals[sorted_idx[:5]])
+print("Top-5 student totals:", student_totals[sorted_idx[-5:][::-1]])
+
+# Weighted Score (@ dot product) aur Pure NumPy Linear Regression (Writing score predict)
+weights = np.array([0.4, 0.3, 0.3])
+weighted_scores = scores_no_outliers @ weights
+print("First 5 weighted scores:", np.round(weighted_scores[:5], 2))
+
+X_tr_b = np.column_stack([np.ones(len(X_train_scaled)), X_train_scaled])
+X_te_b = np.column_stack([np.ones(len(X_test_scaled)), X_test_scaled])
+theta, _, _, _ = np.linalg.lstsq(X_tr_b, y_train, rcond=None)
+y_pred = X_te_b @ theta
+test_rmse = np.sqrt(np.mean((y_test - y_pred) ** 2))
+print("NumPy Linear Regression (Test RMSE):", round(float(test_rmse), 3))
+
