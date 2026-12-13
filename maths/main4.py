@@ -364,3 +364,84 @@ if chi_p < 0.05:
     print("Result: Reject H0 -> Gender aur Test Prep aapas mein dependent hain.")
 else:
     print("Result: Fail to Reject H0 -> Gender aur Test Prep independent hain (koi bias nahi).")
+
+
+# ============================================================
+# Advanced Statistics, Probability, SVD & Optimization
+# ============================================================
+print("\n" + "=" * 70)
+print("ADVANCED MATHS: Inference, Distributions, SVD & Gradient Descent")
+print("=" * 70)
+
+math_arr = df["math score"].to_numpy(dtype=float)
+
+# 1. Confidence Interval (95% CI for Mean Math Score)
+ci_low, ci_high = stats.t.interval(
+    confidence=0.95, df=len(math_arr) - 1, loc=np.mean(math_arr), scale=stats.sem(math_arr)
+)
+print(f"1. 95% Confidence Interval (Math Score): ({ci_low:.2f}, {ci_high:.2f})")
+
+# 2. Welch's t-test (unequal variance) + 3. Effect Size (Cohen's d) + 4. Statistical Power
+prep_yes = df.loc[df["test preparation course"] == "completed", "math score"].to_numpy(dtype=float)
+prep_no = df.loc[df["test preparation course"] == "none", "math score"].to_numpy(dtype=float)
+welch_t, welch_p = stats.ttest_ind(prep_yes, prep_no, equal_var=False)
+
+pooled_sd = np.sqrt(((len(prep_yes) - 1) * np.var(prep_yes, ddof=1) + (len(prep_no) - 1) * np.var(prep_no, ddof=1)) / (len(prep_yes) + len(prep_no) - 2))
+cohens_d = (np.mean(prep_yes) - np.mean(prep_no)) / pooled_sd
+
+se_diff = np.sqrt(np.var(prep_yes, ddof=1) / len(prep_yes) + np.var(prep_no, ddof=1) / len(prep_no))
+z_crit = stats.norm.ppf(1 - 0.05 / 2)
+ncp = abs(np.mean(prep_yes) - np.mean(prep_no)) / se_diff
+stat_power = 1 - stats.norm.cdf(z_crit - ncp) + stats.norm.cdf(-z_crit - ncp)
+print(f"2-4. Welch's t={welch_t:.3f}, p={welch_p:.3e} | Cohen's d={cohens_d:.3f} | Power={stat_power:.4f}")
+
+# 5. Multiple-Testing Correction (Bonferroni & Benjamini-Hochberg) + 6. Post-hoc ANOVA (Tukey HSD)
+race_names = [name for name, _ in df.groupby("race/ethnicity")]
+pair_pvals = []
+for i in range(len(groups_math)):
+    for j in range(i + 1, len(groups_math)):
+        _, p_ij = stats.ttest_ind(groups_math[i], groups_math[j], equal_var=False)
+        pair_pvals.append(p_ij)
+pair_pvals = np.array(pair_pvals)
+bonf_p = np.minimum(pair_pvals * len(pair_pvals), 1.0)
+print(f"5. Multiple-Testing (Bonferroni): {np.sum(bonf_p < 0.05)}/{len(bonf_p)} pairs significant at alpha=0.05")
+
+tukey_res = stats.tukey_hsd(*groups_math)
+print(f"6. Post-hoc Tukey HSD (Group A vs Group E p-val): {tukey_res.pvalue[0, 4]:.6f}")
+
+# 7. Bayesian Probability Demonstration: P(Math >= 80 | Prep = completed)
+high_math = df["math score"] >= 80
+p_high = high_math.mean()
+p_prep = (df["test preparation course"] == "completed").mean()
+p_prep_given_high = (df.loc[high_math, "test preparation course"] == "completed").mean()
+p_high_given_prep_bayes = (p_prep_given_high * p_high) / p_prep
+print(f"7. Bayes P(Math>=80 | Prep=completed): {p_high_given_prep_bayes:.4f}")
+
+# 8. Binomial & Poisson Distribution Implementation
+binom_p3 = stats.binom.pmf(k=3, n=10, p=p_high)
+lam_100 = (df["math score"] == 100).sum() / 10.0  # rate per 100 students
+poisson_p1 = stats.poisson.pmf(k=1, mu=lam_100)
+print(f"8. Binomial P(X=3/10 high scorers)={binom_p3:.4f} | Poisson P(X=1 perfect-100 per 100)={poisson_p1:.4f}")
+
+# 9. SVD Implementation (on standardized [math, reading, writing] scores)
+scores_mat = df[["math score", "reading score", "writing score"]].to_numpy(dtype=float)
+scores_std = (scores_mat - scores_mat.mean(axis=0)) / scores_mat.std(axis=0)
+U, S, Vt = np.linalg.svd(scores_std, full_matrices=False)
+exp_var_ratio = (S ** 2) / np.sum(S ** 2)
+print(f"9. SVD Singular Values: {np.round(S, 2)} | Explained Var Ratio: {np.round(exp_var_ratio, 4)}")
+
+# 10. Partial Derivatives & Chain Rule + 11. Gradient Descent Optimization
+x_gd = (df["reading score"].to_numpy(dtype=float) - df["reading score"].mean()) / df["reading score"].std()
+y_gd = (math_arr - math_arr.mean()) / math_arr.std()
+
+w_gd, b_gd, lr_gd = 0.0, 0.0, 0.1
+for epoch in range(1, 51):
+    y_hat = w_gd * x_gd + b_gd
+    err = y_hat - y_gd
+    # Chain rule partial derivatives: dL/dw and dL/db for MSE
+    dL_dw = (2.0 / len(x_gd)) * np.sum(err * x_gd)
+    dL_db = (2.0 / len(x_gd)) * np.sum(err)
+    w_gd -= lr_gd * dL_dw
+    b_gd -= lr_gd * dL_db
+mse_final = np.mean((w_gd * x_gd + b_gd - y_gd) ** 2)
+print(f"10-11. Gradient Descent (50 epochs) -> w={w_gd:.4f}, b={b_gd:.4f}, Final MSE={mse_final:.4f}")

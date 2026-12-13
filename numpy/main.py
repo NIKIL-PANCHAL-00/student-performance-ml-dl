@@ -229,3 +229,57 @@ y_pred = X_te_b @ theta
 test_rmse = np.sqrt(np.mean((y_test - y_pred) ** 2))
 print("NumPy Linear Regression (Test RMSE):", round(float(test_rmse), 3))
 
+# 6. Advanced NumPy Verification: Broadcasting, Numerical Stability, Vectorization & Consistency
+print("\n" + "=" * 70)
+print("SECTION 6: Broadcasting, Stability, Vectorization & Train-Test Checks")
+print("=" * 70)
+
+# 6a. Advanced Broadcasting Edge-Case Testing
+row_means = np.mean(scores_no_outliers, axis=1, keepdims=True)  # (1000, 1)
+col_means = np.mean(scores_no_outliers, axis=0, keepdims=True)  # (1, 3)
+centered_2d = scores_no_outliers - row_means - col_means        # (1000, 3)
+assert centered_2d.shape == scores_no_outliers.shape
+try:
+    _ = scores_no_outliers - np.ones((len(scores_no_outliers),))  # (1000, 3) vs (1000,) -> must fail
+    raise AssertionError("Expected ValueError for incompatible broadcast shapes")
+except ValueError:
+    print("Broadcasting edge-case check passed (shape alignment & mismatch guard).")
+
+# 6b. Numerical Stability & Zero-Standard-Deviation Handling
+def safe_standardize(arr: np.ndarray, mean: np.ndarray, std: np.ndarray) -> np.ndarray:
+    safe_std = np.where(std == 0, 1.0, std)
+    return (arr - mean) / safe_std
+
+const_sample = np.column_stack([X_train[:, 0], np.full(len(X_train), 50.0)])
+c_mean = np.mean(const_sample, axis=0)
+c_std = np.std(const_sample, axis=0)
+c_scaled = safe_standardize(const_sample, c_mean, c_std)
+assert np.all(np.isfinite(c_scaled)), "Zero-std column produced NaN/Inf!"
+assert np.allclose(c_scaled[:, 1], 0.0), "Constant column should scale to 0.0"
+
+# Numerically stable softmax on large logits (prevents exp overflow)
+large_logits = scores_no_outliers[:5] * 10.0
+shifted = large_logits - np.max(large_logits, axis=1, keepdims=True)
+probs_stable = np.exp(shifted) / np.sum(np.exp(shifted), axis=1, keepdims=True)
+assert np.all(np.isfinite(probs_stable)) and np.allclose(np.sum(probs_stable, axis=1), 1.0)
+print("Numerical stability & zero-std handling passed.")
+
+# 6c. Advanced Vectorization Tests (Vectorized Z-score & Pairwise Distance vs Loop)
+z_scores_vec = (scores_no_outliers - np.mean(scores_no_outliers, axis=0)) / np.std(scores_no_outliers, axis=0)
+diff = scores_no_outliers[:10, None, :] - scores_no_outliers[None, :10, :]
+dist_vec = np.sqrt(np.sum(diff ** 2, axis=-1))
+dist_loop = np.array([
+    [np.linalg.norm(scores_no_outliers[i] - scores_no_outliers[j]) for j in range(10)]
+    for i in range(10)
+])
+assert np.allclose(dist_vec, dist_loop)
+print("Advanced vectorization tests passed (Z-score & 10x10 pairwise distance).")
+
+# 6d. Train-Test Preprocessing Consistency Checks
+assert X_train_scaled.shape[1] == X_test_scaled.shape[1], "Train/Test feature mismatch"
+assert np.all(np.isfinite(X_train_scaled)) and np.all(np.isfinite(X_test_scaled)), "NaN/Inf in scaled data"
+assert np.allclose(np.mean(X_train_scaled, axis=0), 0.0, atol=1e-6), "Train mean not ~0"
+assert np.allclose(np.std(X_train_scaled, axis=0), 1.0, atol=1e-6), "Train std not ~1"
+assert np.allclose(X_test_scaled, safe_standardize(X_test, train_mean, train_std)), "Test scaling mismatch"
+print("Train-test preprocessing consistency checks passed.")
+

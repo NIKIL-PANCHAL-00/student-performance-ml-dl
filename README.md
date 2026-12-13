@@ -170,3 +170,21 @@ print("High Scorer (>=80) Prob:", round(clf_model.predict_proba(student)[0, 1], 
 - **Multicollinearity:** `reading score` and `writing score` are strongly correlated (`r = 0.9546`, `VIF = 11.26`), making regularized (`Ridge`) or tree-based models preferable over unregularized OLS.
 - **Error Analysis:** Largest test-set regression residual (`14.83` points) occurred on a student with high reading/writing (`86`/`87`) but low `math score` (`61`), reflecting variance outside the 7 observed features.
 - **Planned MLOps Extensions:** Wrap `.pkl` pipelines behind a `FastAPI` `/predict` microservice, build a `Streamlit` interactive UI, and add PSI/KS data-drift monitoring.
+
+
+---
+
+## Results, Limitations & Model Selection
+
+### Model Comparison (Same 200-Row Test Split)
+- **Simple / Linear ML (Ridge Regression)**: Test MAE `4.663`, RMSE `5.719`, $R^2$ `0.8513`.
+- **Advanced ML (Tuned XGBoost / Stacking Clf)**: Test ROC-AUC `~0.9650–0.9712`, PR-AUC `~0.8995`.
+- **Deep Learning (`DeepReLUNet` / `TabularResNet`)**: Clf Test ROC-AUC `0.9697–0.9702`, Reg Test MAE `4.819`, $R^2$ `0.8387`.
+
+### Model Selection
+- **Regression (`math score`)**: **Ridge Regression (`student_math_regressor_v1.pkl`)** selected for production due to highest $R^2$ (`0.8513`), lowest MAE (`4.663`), and fast, interpretable inference.
+- **Classification (`math >= 80`)**: **Calibrated Classical ML Pipeline (`student_high_scorer_v1.pkl`)** selected for production; `TabularResNet` / `DeepReLUNet` (`student_mlp_clf_v1.pt`) provides comparable ROC-AUC (`0.9702`) for deep learning parity.
+
+### Limitations
+- Dataset size is small (`1000` rows), so deep learning models do not outperform regularized linear/tree models on tabular features.
+- `reading score` and `writing score` are strongly collinear ($r \approx 0.955$), which requires regularization (Ridge) for stable linear coefficients.

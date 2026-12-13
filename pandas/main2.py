@@ -1119,3 +1119,72 @@ print("ML Columns:", final_ml_df.columns.tolist())
 df.to_csv("pandas/cleaned_students_eda.csv", index=False)
 final_ml_df.to_csv("pandas/students_ml_ready.csv", index=False)
 print("\nSaved: pandas/cleaned_students_eda.csv & pandas/students_ml_ready.csv")
+
+# ==============================================================================
+# AUTOMATED DATA-QUALITY, VALIDATION & REPRODUCIBLE PREPROCESSING PIPELINE
+# ==============================================================================
+print("\n" + "=" * 70)
+print("DATA QUALITY, VALIDATION & REPRODUCIBLE PIPELINE CHECKS")
+print("=" * 70)
+
+# 1. Automated Data-Quality Testing
+required_cols = {"gender", "race_ethnicity", "lunch", "reading_score", "writing_score", "math_score"}
+assert required_cols.issubset(df.columns), f"Missing columns: {required_cols - set(df.columns)}"
+assert len(df) > 0, "Dataset empty hai!"
+assert final_ml_df.isna().sum().sum() == 0, "final_ml_df me NaN nahi hona chahiye!"
+assert len(final_ml_df.select_dtypes(exclude="number").columns) == 0, "Sab ML columns numeric hone chahiye!"
+print("1. Automated data-quality checks passed.")
+
+# 2. Score Range Validation (0–100)
+for sc_col in ["math_score", "reading_score", "writing_score"]:
+    assert df[sc_col].between(0, 100).all(), f"{sc_col} me 0-100 ke bahar value mili!"
+print("2. Score range validation (0-100) passed.")
+
+# 3. Reproducible Preprocessing Pipeline + Unseen-Category & Missing-Value Handling
+def fit_pandas_preprocessor(train_df: pd.DataFrame) -> dict:
+    num_cols = ["reading_score", "writing_score"]
+    cat_cols = ["gender", "race_ethnicity", "lunch"]
+    medians = train_df[num_cols].median().to_dict()
+    modes = {c: train_df[c].mode().iloc[0] for c in cat_cols}
+    known_cats = {c: sorted(train_df[c].dropna().unique().tolist()) for c in cat_cols}
+    train_dummies = pd.get_dummies(train_df[cat_cols], columns=cat_cols, drop_first=True, dtype=int)
+    feature_cols = num_cols + train_dummies.columns.tolist()
+    return {
+        "num_cols": num_cols,
+        "cat_cols": cat_cols,
+        "medians": medians,
+        "modes": modes,
+        "known_cats": known_cats,
+        "feature_cols": feature_cols,
+    }
+
+
+def transform_pandas_preprocessor(raw_df: pd.DataFrame, state: dict) -> pd.DataFrame:
+    out = raw_df[state["num_cols"] + state["cat_cols"]].copy()
+    for c in state["num_cols"]:
+        out[c] = out[c].fillna(state["medians"][c]).clip(0, 100)
+    for c in state["cat_cols"]:
+        # Unseen categories ko train mode se replace karke consistent rakhna
+        out[c] = out[c].where(out[c].isin(state["known_cats"][c]), state["modes"][c])
+        out[c] = out[c].fillna(state["modes"][c])
+    dummies = pd.get_dummies(out[state["cat_cols"]], columns=state["cat_cols"], drop_first=True, dtype=int)
+    combined = pd.concat([out[state["num_cols"]], dummies], axis=1)
+    return combined.reindex(columns=state["feature_cols"], fill_value=0)
+
+
+prep_state = fit_pandas_preprocessor(df)
+repro_run_1 = transform_pandas_preprocessor(df, prep_state)
+repro_run_2 = transform_pandas_preprocessor(df, prep_state)
+pd.testing.assert_frame_equal(repro_run_1, repro_run_2)
+print("3. Reproducible preprocessing pipeline check passed.")
+
+# 4. Separate Test Dataset: Unseen Category + Missing-Value Imputation Testing
+sep_test_df = pd.DataFrame([
+    {"gender": "female", "race_ethnicity": "group Z_UNSEEN", "lunch": "standard", "reading_score": 85.0, "writing_score": None},
+    {"gender": None, "race_ethnicity": "group B", "lunch": None, "reading_score": None, "writing_score": 70.0},
+])
+sep_test_out = transform_pandas_preprocessor(sep_test_df, prep_state)
+assert sep_test_out.shape == (2, len(prep_state["feature_cols"]))
+assert sep_test_out.isna().sum().sum() == 0, "Separate test imputation failed!"
+assert list(sep_test_out.columns) == prep_state["feature_cols"], "Column alignment mismatch!"
+print("4. Category consistency, unseen-category & separate test imputation checks passed.")

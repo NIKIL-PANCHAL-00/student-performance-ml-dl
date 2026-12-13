@@ -359,3 +359,174 @@ print(f"Saved & Reloaded .pt Checkpoints -> Test Student #0 High_Scorer Prob: {p
 # Note (CNN/ViT, RNN/LSTM/Transformers, RoPE/KV Cache/LoRA, DDP/FSDP, Diffusion — SKIPPED):
 # Ye architectures Images (2D/3D), Text Sequences, ya Multi-GPU LLMs ke liye hote hain;
 # 1000-row tabular CSV (StudentsPerformance.csv) par apply nahi hote.
+
+# ==============================================================================
+# ADVANCED DEEP LEARNING: Manual Backprop, Norms, Schedulers, AMP, HPO, IG & INT8
+# ==============================================================================
+print("\n" + "=" * 70)
+print("ADVANCED DL: Manual Backprop, EarlyStop, Warmup, AMP, HPO, IG & INT8")
+print("=" * 70)
+
+import torch.nn.functional as F
+
+# 1. Manual Backpropagation Demonstration (Verified against PyTorch Autograd)
+torch.manual_seed(42)
+X_mb = X_train_t[:16]
+y_mb = y_train_reg_t[:16] / 100.0
+W1 = torch.randn(in_dim, 8, requires_grad=True)
+b1 = torch.zeros(8, requires_grad=True)
+W2 = torch.randn(8, 1, requires_grad=True)
+b2 = torch.zeros(1, requires_grad=True)
+
+z1 = X_mb @ W1 + b1
+a1 = torch.relu(z1)
+y_hat_mb = a1 @ W2 + b2
+loss_mb = torch.mean((y_hat_mb - y_mb) ** 2)
+loss_mb.backward()
+
+with torch.no_grad():
+    d_yhat = 2.0 * (y_hat_mb - y_mb) / len(X_mb)
+    dW2_man = a1.T @ d_yhat
+    dW1_man = X_mb.T @ ((d_yhat @ W2.T) * (z1 > 0).float())
+    assert torch.allclose(dW2_man, W2.grad, atol=1e-5)
+    assert torch.allclose(dW1_man, W1.grad, atol=1e-5)
+print("1. Manual Backpropagation verified against PyTorch Autograd (allclose=True).")
+
+# 2. BatchNorm vs LayerNorm Comparison
+def train_norm_net(use_bn: bool) -> float:
+    torch.manual_seed(42)
+    norm_layer = nn.BatchNorm1d(32) if use_bn else nn.LayerNorm(32)
+    net = nn.Sequential(nn.Linear(in_dim, 32), norm_layer, nn.ReLU(), nn.Linear(32, 1))
+    opt = torch.optim.AdamW(net.parameters(), lr=3e-3)
+    crit = nn.BCEWithLogitsLoss()
+    for _ in range(40):
+        net.train()
+        opt.zero_grad()
+        crit(net(X_train_t), y_train_clf_t).backward()
+        opt.step()
+    net.eval()
+    with torch.no_grad():
+        probs = torch.sigmoid(net(X_val_t)).numpy().ravel()
+    return float(roc_auc_score(y_val_clf, probs))
+
+bn_auc = train_norm_net(use_bn=True)
+ln_auc = train_norm_net(use_bn=False)
+print(f"2. BatchNorm Val ROC-AUC: {bn_auc:.4f} | LayerNorm Val ROC-AUC: {ln_auc:.4f}")
+
+# 3. Patience-Based Early Stopping + 4. LR Warmup + 5. ReduceLROnPlateau
+torch.manual_seed(42)
+es_model = DeepReLUNet(in_dim, hidden_dim=32, out_dim=1, dropout_p=0.2)
+es_opt = torch.optim.AdamW(es_model.parameters(), lr=5e-3)
+warmup_sched = torch.optim.lr_scheduler.LinearLR(es_opt, start_factor=0.2, total_iters=5)
+plateau_sched = torch.optim.lr_scheduler.ReduceLROnPlateau(es_opt, mode="min", factor=0.5, patience=3)
+crit_es = nn.BCEWithLogitsLoss()
+best_vl, patience, wait, stopped_ep = float("inf"), 8, 0, 60
+
+for ep in range(1, 61):
+    es_model.train()
+    es_opt.zero_grad()
+    crit_es(es_model(X_train_t), y_train_clf_t).backward()
+    es_opt.step()
+    es_model.eval()
+    with torch.no_grad():
+        vl = crit_es(es_model(X_val_t), y_val_clf_t).item()
+    if ep <= 5:
+        warmup_sched.step()
+    else:
+        plateau_sched.step(vl)
+    if vl < best_vl - 1e-4:
+        best_vl, wait = vl, 0
+    else:
+        wait += 1
+        if wait >= patience:
+            stopped_ep = ep
+            break
+print(f"3-5. EarlyStopping (patience=8) + Warmup + ReduceLROnPlateau -> Stopped at epoch {stopped_ep}, Best Val Loss: {best_vl:.4f}")
+
+# 6. Gradient Accumulation + 7. Mixed Precision Training (AMP)
+amp_device = "cuda" if torch.cuda.is_available() else "cpu"
+amp_dtype = torch.float16 if amp_device == "cuda" else torch.bfloat16
+amp_model = DeepReLUNet(in_dim, hidden_dim=32, out_dim=1, dropout_p=0.2).to(amp_device)
+amp_opt = torch.optim.AdamW(amp_model.parameters(), lr=3e-3)
+scaler = torch.amp.GradScaler(amp_device, enabled=(amp_device == "cuda"))
+loader_acc = DataLoader(TensorDataset(X_train_t, y_train_clf_t), batch_size=32, shuffle=True)
+accum_steps = 4
+
+amp_model.train()
+amp_opt.zero_grad()
+for step_idx, (bx, by) in enumerate(loader_acc, start=1):
+    bx, by = bx.to(amp_device), by.to(amp_device)
+    with torch.amp.autocast(device_type=amp_device, dtype=amp_dtype):
+        loss_acc = crit_es(amp_model(bx), by) / accum_steps
+    scaler.scale(loss_acc).backward()
+    if step_idx % accum_steps == 0 or step_idx == len(loader_acc):
+        scaler.step(amp_opt)
+        scaler.update()
+        amp_opt.zero_grad()
+print(f"6-7. Gradient Accumulation (steps={accum_steps}) + AMP ({amp_device}/{amp_dtype}) completed.")
+
+# 8. Weight Initialization Comparison (Kaiming vs Xavier)
+def eval_init(init_type: str) -> float:
+    torch.manual_seed(42)
+    net = nn.Sequential(nn.Linear(in_dim, 32), nn.ReLU(), nn.Linear(32, 1))
+    for m in net:
+        if isinstance(m, nn.Linear):
+            if init_type == "kaiming":
+                nn.init.kaiming_normal_(m.weight, nonlinearity="relu")
+            else:
+                nn.init.xavier_uniform_(m.weight)
+    opt = torch.optim.AdamW(net.parameters(), lr=3e-3)
+    for _ in range(30):
+        net.train()
+        opt.zero_grad()
+        crit_es(net(X_train_t), y_train_clf_t).backward()
+        opt.step()
+    net.eval()
+    with torch.no_grad():
+        return float(roc_auc_score(y_val_clf, torch.sigmoid(net(X_val_t)).numpy().ravel()))
+
+print(f"8. Weight Init Val ROC-AUC -> Kaiming: {eval_init('kaiming'):.4f} | Xavier: {eval_init('xavier'):.4f}")
+
+# 9. Hyperparameter Optimization (Grid Search on Val ROC-AUC)
+best_cfg, best_hpo_auc = None, -1.0
+for lr_cand in [1e-3, 3e-3]:
+    for hd_cand in [32, 64]:
+        torch.manual_seed(42)
+        h_net = DeepReLUNet(in_dim, hidden_dim=hd_cand, out_dim=1, dropout_p=0.25)
+        h_opt = torch.optim.AdamW(h_net.parameters(), lr=lr_cand)
+        for _ in range(30):
+            h_net.train()
+            h_opt.zero_grad()
+            crit_es(h_net(X_train_t), y_train_clf_t).backward()
+            h_opt.step()
+        h_net.eval()
+        with torch.no_grad():
+            auc_cand = float(roc_auc_score(y_val_clf, torch.sigmoid(h_net(X_val_t)).numpy().ravel()))
+        if auc_cand > best_hpo_auc:
+            best_hpo_auc, best_cfg = auc_cand, (lr_cand, hd_cand)
+print(f"9. HPO Best Config (lr, hidden_dim): {best_cfg} | Val ROC-AUC: {best_hpo_auc:.4f}")
+
+# 10. Integrated Gradients (Feature Attribution on Test Student #0)
+m3_clf.eval()
+x_ig = X_test_t[:1].clone().detach()
+baseline_ig = torch.zeros_like(x_ig)
+alphas_ig = torch.linspace(0.0, 1.0, 21).view(-1, 1)
+scaled_inputs = (baseline_ig + alphas_ig * (x_ig - baseline_ig)).requires_grad_(True)
+ig_out = m3_clf(scaled_inputs).sum()
+ig_grads = torch.autograd.grad(ig_out, scaled_inputs)[0]
+ig_attr = ((x_ig - baseline_ig) * ig_grads.mean(dim=0, keepdim=True)).detach().numpy().ravel()
+print(f"10. Integrated Gradients (Test #0) -> Top Feature Idx: {int(np.argmax(np.abs(ig_attr)))} | Attr Sum: {ig_attr.sum():.4f}")
+
+# 11. Complete INT8 Inference Pipeline (All Linear Layers Quantized)
+q_fc1, dq_fc1, _ = quantize_int8_symmetric(m3_clf.fc1.weight.detach())
+q_fc2, dq_fc2, _ = quantize_int8_symmetric(m3_clf.fc2.weight.detach())
+q_out, dq_out, _ = quantize_int8_symmetric(m3_clf.out.weight.detach())
+with torch.no_grad():
+    h1 = F.relu(F.linear(X_test_t, dq_fc1, m3_clf.fc1.bias))
+    h2 = F.relu(F.linear(h1, dq_fc2, m3_clf.fc2.bias))
+    int8_probs = torch.sigmoid(F.linear(h2, dq_out, m3_clf.out.bias)).numpy().ravel()
+    fp32_probs = torch.sigmoid(m3_clf(X_test_t)).numpy().ravel()
+print(
+    f"11. Complete INT8 Inference -> FP32 Test ROC-AUC: {roc_auc_score(y_test_clf, fp32_probs):.4f} | "
+    f"INT8 Test ROC-AUC: {roc_auc_score(y_test_clf, int8_probs):.4f}"
+)

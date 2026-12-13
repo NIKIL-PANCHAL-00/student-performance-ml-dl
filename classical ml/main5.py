@@ -1196,3 +1196,130 @@ print(
     f"Predicted Math: {loaded_reg.predict(sample_student)[0]:.2f} | "
     f"High_Scorer (>=80) Prob: {loaded_clf.predict_proba(sample_student)[0, 1]:.4f}"
 )
+
+# ==============================================================================
+# ADVANCED CLASSICAL ML: Anomaly Detection, Nested CV, Stability & Diagnostics
+# ==============================================================================
+print("\n" + "=" * 70)
+print("ADVANCED CLASSICAL ML: Anomaly, Nested CV, MCC, Curves & Intervals")
+print("=" * 70)
+
+from scipy import stats as sp_stats
+from sklearn.covariance import EllipticEnvelope
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import balanced_accuracy_score, f1_score, matthews_corrcoef
+from sklearn.model_selection import (
+    GridSearchCV,
+    StratifiedKFold,
+    cross_val_predict,
+    cross_val_score,
+    learning_curve,
+    validation_curve,
+)
+from sklearn.neighbors import LocalOutlierFactor
+from sklearn.preprocessing import StandardScaler
+from sklearn.svm import OneClassSVM
+
+# 1-3. Anomaly Detection: LOF, One-Class SVM & Elliptic Envelope (on numeric scores)
+anom_X = StandardScaler().fit_transform(X_train[["reading score", "writing score"]])
+lof_preds = LocalOutlierFactor(n_neighbors=20, contamination=0.03).fit_predict(anom_X)
+ocsvm_preds = OneClassSVM(nu=0.03, kernel="rbf", gamma="scale").fit_predict(anom_X)
+ee_preds = EllipticEnvelope(contamination=0.03, random_state=42).fit_predict(anom_X)
+print(
+    f"1-3. Anomaly Counts (Train) -> LOF: {(lof_preds == -1).sum()} | "
+    f"OneClassSVM: {(ocsvm_preds == -1).sum()} | EllipticEnvelope: {(ee_preds == -1).sum()}"
+)
+
+# 4. Nested Cross-Validation (Outer 3-fold, Inner 3-fold)
+X_train_num = pd.get_dummies(X_train, drop_first=True, dtype=float)
+X_test_num = pd.get_dummies(X_test, drop_first=True, dtype=float).reindex(columns=X_train_num.columns, fill_value=0.0)
+inner_cv = StratifiedKFold(n_splits=3, shuffle=True, random_state=42)
+outer_cv = StratifiedKFold(n_splits=3, shuffle=True, random_state=42)
+nested_gs = GridSearchCV(
+    RandomForestClassifier(random_state=42),
+    param_grid={"max_depth": [3, 5, 8]},
+    cv=inner_cv,
+    scoring="roc_auc",
+)
+nested_scores = cross_val_score(nested_gs, X_train_num, y_train_clf, cv=outer_cv, scoring="roc_auc")
+print(f"4. Nested CV ROC-AUC: {nested_scores.mean():.4f} +/- {nested_scores.std():.4f}")
+
+# 5. Bootstrap Confidence Intervals (95% CI for Test ROC-AUC)
+test_probs_clf = loaded_clf.predict_proba(X_test)[:, 1]
+rng_bs = np.random.default_rng(42)
+bs_aucs = []
+y_te_arr = np.asarray(y_test_clf)
+for _ in range(500):
+    idx = rng_bs.integers(0, len(y_te_arr), len(y_te_arr))
+    if len(np.unique(y_te_arr[idx])) < 2:
+        continue
+    bs_aucs.append(roc_auc_score(y_te_arr[idx], test_probs_clf[idx]))
+ci_lo, ci_hi = np.percentile(bs_aucs, [2.5, 97.5])
+print(f"5. Bootstrap 95% CI (Test ROC-AUC): ({ci_lo:.4f}, {ci_hi:.4f})")
+
+# 6-7. Matthews Correlation Coefficient (MCC) & Balanced Accuracy
+test_preds_05 = (test_probs_clf >= 0.5).astype(int)
+mcc_val = matthews_corrcoef(y_test_clf, test_preds_05)
+bal_acc = balanced_accuracy_score(y_test_clf, test_preds_05)
+print(f"6-7. Test MCC: {mcc_val:.4f} | Balanced Accuracy: {bal_acc:.4f}")
+
+# 8-9. Learning Curves & Validation Curves
+lc_res = learning_curve(
+    RandomForestClassifier(max_depth=5, random_state=42),
+    X_train_num,
+    y_train_clf,
+    cv=3,
+    scoring="roc_auc",
+    train_sizes=np.linspace(0.25, 1.0, 4),
+    random_state=42,
+)
+vc_train, vc_val = validation_curve(
+    RandomForestClassifier(random_state=42),
+    X_train_num,
+    y_train_clf,
+    param_name="max_depth",
+    param_range=[2, 4, 6, 8],
+    cv=3,
+    scoring="roc_auc",
+)
+print(
+    f"8-9. Learning Curve Val AUC (final): {lc_res[2][-1].mean():.4f} | "
+    f"Validation Curve Best max_depth Val AUC: {vc_val.mean(axis=1).max():.4f}"
+)
+
+# 10. Feature-Selection Stability (Jaccard Similarity of Top-5 Features across 5 folds)
+skf_stab = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+top5_sets = []
+for tr_i, _ in skf_stab.split(X_train_num, y_train_clf):
+    rf_f = RandomForestClassifier(n_estimators=50, max_depth=5, random_state=42)
+    rf_f.fit(X_train_num.iloc[tr_i], y_train_clf.iloc[tr_i])
+    top5 = set(pd.Series(rf_f.feature_importances_, index=X_train_num.columns).nlargest(5).index)
+    top5_sets.append(top5)
+jaccards = [
+    len(top5_sets[i] & top5_sets[j]) / len(top5_sets[i] | top5_sets[j])
+    for i in range(len(top5_sets))
+    for j in range(i + 1, len(top5_sets))
+]
+print(f"10. Feature-Selection Stability (Mean Top-5 Jaccard): {np.mean(jaccards):.4f}")
+
+# 11. Validation-Based Threshold Optimization (CV OOF probs -> Best F1 threshold -> Test)
+oof_probs = cross_val_predict(loaded_clf, X_train, y_train_clf, cv=3, method="predict_proba")[:, 1]
+thresholds = np.linspace(0.2, 0.8, 61)
+best_thr = thresholds[np.argmax([f1_score(y_train_clf, oof_probs >= t) for t in thresholds])]
+opt_test_preds = (test_probs_clf >= best_thr).astype(int)
+print(
+    f"11. Validation-Optimized Threshold: {best_thr:.2f} | "
+    f"Test F1: {f1_score(y_test_clf, opt_test_preds):.4f} | Test MCC: {matthews_corrcoef(y_test_clf, opt_test_preds):.4f}"
+)
+
+# 12. Regression Prediction Intervals (95%) & Residual Diagnostics
+reg_resids = np.asarray(y_test_reg) - np.asarray(test_reg_preds)
+resid_sd = np.std(reg_resids, ddof=1)
+pi_low = np.asarray(test_reg_preds) - 1.96 * resid_sd
+pi_high = np.asarray(test_reg_preds) + 1.96 * resid_sd
+coverage = np.mean((np.asarray(y_test_reg) >= pi_low) & (np.asarray(y_test_reg) <= pi_high))
+_, shapiro_p = sp_stats.shapiro(reg_resids)
+print(
+    f"12. Regression 95% PI Coverage: {coverage:.2%} | "
+    f"Residual Mean: {np.mean(reg_resids):.3f}, Std: {resid_sd:.3f}, Shapiro-Wilk p: {shapiro_p:.4f}"
+)
