@@ -99,6 +99,6 @@ modules = [
 env = os.environ.copy()
 env["MPLBACKEND"] = "Agg"
 for mod in modules:
-    res = subprocess.run([sys.executable, "-m", "py_compile", str(mod)], env=env, capture_output=True, text=True)
-    assert res.returncode == 0, f"Compile failed for {mod}: {res.stderr}"
-print("5. All 6 modules compiled cleanly (py_compile exit code 0).")
+    res = subprocess.run([sys.executable, str(mod)], env=env, cwd=str(ROOT), capture_output=True, text=True)
+    assert res.returncode == 0, f"Runtime execution failed for {mod}:\n{res.stderr}"
+print("5. All 6 modules executed cleanly at runtime (exit code 0).")

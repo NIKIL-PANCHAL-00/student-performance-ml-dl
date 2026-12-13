@@ -1230,19 +1230,30 @@ print(
     f"OneClassSVM: {(ocsvm_preds == -1).sum()} | EllipticEnvelope: {(ee_preds == -1).sum()}"
 )
 
-# 4. Nested Cross-Validation (Outer 3-fold, Inner 3-fold)
-X_train_num = pd.get_dummies(X_train, drop_first=True, dtype=float)
-X_test_num = pd.get_dummies(X_test, drop_first=True, dtype=float).reindex(columns=X_train_num.columns, fill_value=0.0)
+# 4. Nested Cross-Validation (Fold-wise preprocessing inside Pipeline)
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder
+
+nested_prep = ColumnTransformer(
+    transformers=[
+        ("num", StandardScaler(), ["reading score", "writing score"]),
+        ("cat", OneHotEncoder(handle_unknown="ignore"), ["gender", "race/ethnicity", "parental level of education", "lunch", "test preparation course"]),
+    ]
+)
+nested_pipe = Pipeline([("prep", nested_prep), ("clf", RandomForestClassifier(random_state=42))])
 inner_cv = StratifiedKFold(n_splits=3, shuffle=True, random_state=42)
 outer_cv = StratifiedKFold(n_splits=3, shuffle=True, random_state=42)
 nested_gs = GridSearchCV(
-    RandomForestClassifier(random_state=42),
-    param_grid={"max_depth": [3, 5, 8]},
+    nested_pipe,
+    param_grid={"clf__max_depth": [3, 5, 8]},
     cv=inner_cv,
     scoring="roc_auc",
 )
-nested_scores = cross_val_score(nested_gs, X_train_num, y_train_clf, cv=outer_cv, scoring="roc_auc")
-print(f"4. Nested CV ROC-AUC: {nested_scores.mean():.4f} +/- {nested_scores.std():.4f}")
+nested_scores = cross_val_score(nested_gs, X_train, y_train_clf, cv=outer_cv, scoring="roc_auc")
+print(f"4. Nested CV ROC-AUC (fold-wise preprocessing): {nested_scores.mean():.4f} +/- {nested_scores.std():.4f}")
+
+X_train_num = pd.get_dummies(X_train, drop_first=True, dtype=float)
 
 # 5. Bootstrap Confidence Intervals (95% CI for Test ROC-AUC)
 test_probs_clf = loaded_clf.predict_proba(X_test)[:, 1]
@@ -1312,14 +1323,24 @@ print(
     f"Test F1: {f1_score(y_test_clf, opt_test_preds):.4f} | Test MCC: {matthews_corrcoef(y_test_clf, opt_test_preds):.4f}"
 )
 
-# 12. Regression Prediction Intervals (95%) & Residual Diagnostics
-reg_resids = np.asarray(y_test_reg) - np.asarray(test_reg_preds)
-resid_sd = np.std(reg_resids, ddof=1)
-pi_low = np.asarray(test_reg_preds) - 1.96 * resid_sd
-pi_high = np.asarray(test_reg_preds) + 1.96 * resid_sd
+# 12. Regression Prediction Intervals (OOF/CV Uncertainty) + Conformal Prediction
+oof_reg_preds = cross_val_predict(loaded_reg, X_train, y_train_reg, cv=5)
+oof_resids = np.asarray(y_train_reg) - np.asarray(oof_reg_preds)
+oof_resid_sd = np.std(oof_resids, ddof=1)
+pi_low = np.asarray(test_reg_preds) - 1.96 * oof_resid_sd
+pi_high = np.asarray(test_reg_preds) + 1.96 * oof_resid_sd
 coverage = np.mean((np.asarray(y_test_reg) >= pi_low) & (np.asarray(y_test_reg) <= pi_high))
-_, shapiro_p = sp_stats.shapiro(reg_resids)
+
+# Split/OOF Conformal Prediction (95% quantile of |OOF residuals|)
+q_conf_95 = np.quantile(np.abs(oof_resids), 0.95)
+conf_cov = np.mean(
+    (np.asarray(y_test_reg) >= np.asarray(test_reg_preds) - q_conf_95)
+    & (np.asarray(y_test_reg) <= np.asarray(test_reg_preds) + q_conf_95)
+)
+test_resids = np.asarray(y_test_reg) - np.asarray(test_reg_preds)
+_, shapiro_p = sp_stats.shapiro(test_resids)
 print(
-    f"12. Regression 95% PI Coverage: {coverage:.2%} | "
-    f"Residual Mean: {np.mean(reg_resids):.3f}, Std: {resid_sd:.3f}, Shapiro-Wilk p: {shapiro_p:.4f}"
+    f"12. Regression 95% PI (OOF-based) Coverage: {coverage:.2%} | "
+    f"Conformal 95% Coverage: {conf_cov:.2%} (+/-{q_conf_95:.2f}) | "
+    f"Test Residual Mean: {np.mean(test_resids):.3f}, Shapiro-Wilk p: {shapiro_p:.4f}"
 )

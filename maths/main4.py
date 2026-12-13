@@ -390,10 +390,13 @@ pooled_sd = np.sqrt(((len(prep_yes) - 1) * np.var(prep_yes, ddof=1) + (len(prep_
 cohens_d = (np.mean(prep_yes) - np.mean(prep_no)) / pooled_sd
 
 se_diff = np.sqrt(np.var(prep_yes, ddof=1) / len(prep_yes) + np.var(prep_no, ddof=1) / len(prep_no))
-z_crit = stats.norm.ppf(1 - 0.05 / 2)
+# Welch-Satterthwaite degrees of freedom + non-central t power
+s1_sq, s2_sq = np.var(prep_yes, ddof=1) / len(prep_yes), np.var(prep_no, ddof=1) / len(prep_no)
+df_welch = (s1_sq + s2_sq) ** 2 / ((s1_sq ** 2) / (len(prep_yes) - 1) + (s2_sq ** 2) / (len(prep_no) - 1))
+t_crit = stats.t.ppf(1 - 0.05 / 2, df=df_welch)
 ncp = abs(np.mean(prep_yes) - np.mean(prep_no)) / se_diff
-stat_power = 1 - stats.norm.cdf(z_crit - ncp) + stats.norm.cdf(-z_crit - ncp)
-print(f"2-4. Welch's t={welch_t:.3f}, p={welch_p:.3e} | Cohen's d={cohens_d:.3f} | Power={stat_power:.4f}")
+stat_power = 1 - stats.nct.cdf(t_crit, df=df_welch, nc=ncp) + stats.nct.cdf(-t_crit, df=df_welch, nc=ncp)
+print(f"2-4. Welch's t={welch_t:.3f} (df={df_welch:.1f}), p={welch_p:.3e} | Cohen's d={cohens_d:.3f} | Power={stat_power:.4f}")
 
 # 5. Multiple-Testing Correction (Bonferroni & Benjamini-Hochberg) + 6. Post-hoc ANOVA (Tukey HSD)
 race_names = [name for name, _ in df.groupby("race/ethnicity")]
@@ -404,7 +407,11 @@ for i in range(len(groups_math)):
         pair_pvals.append(p_ij)
 pair_pvals = np.array(pair_pvals)
 bonf_p = np.minimum(pair_pvals * len(pair_pvals), 1.0)
-print(f"5. Multiple-Testing (Bonferroni): {np.sum(bonf_p < 0.05)}/{len(bonf_p)} pairs significant at alpha=0.05")
+bh_p = stats.false_discovery_control(pair_pvals, method="bh")
+print(
+    f"5. Multiple-Testing -> Bonferroni: {np.sum(bonf_p < 0.05)}/{len(bonf_p)} | "
+    f"Benjamini-Hochberg (FDR): {np.sum(bh_p < 0.05)}/{len(bh_p)} pairs significant at alpha=0.05"
+)
 
 tukey_res = stats.tukey_hsd(*groups_math)
 print(f"6. Post-hoc Tukey HSD (Group A vs Group E p-val): {tukey_res.pvalue[0, 4]:.6f}")

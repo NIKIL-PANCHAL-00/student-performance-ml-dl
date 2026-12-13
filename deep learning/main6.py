@@ -421,6 +421,7 @@ warmup_sched = torch.optim.lr_scheduler.LinearLR(es_opt, start_factor=0.2, total
 plateau_sched = torch.optim.lr_scheduler.ReduceLROnPlateau(es_opt, mode="min", factor=0.5, patience=3)
 crit_es = nn.BCEWithLogitsLoss()
 best_vl, patience, wait, stopped_ep = float("inf"), 8, 0, 60
+best_es_state = copy.deepcopy(es_model.state_dict())
 
 for ep in range(1, 61):
     es_model.train()
@@ -436,12 +437,14 @@ for ep in range(1, 61):
         plateau_sched.step(vl)
     if vl < best_vl - 1e-4:
         best_vl, wait = vl, 0
+        best_es_state = copy.deepcopy(es_model.state_dict())
     else:
         wait += 1
         if wait >= patience:
             stopped_ep = ep
             break
-print(f"3-5. EarlyStopping (patience=8) + Warmup + ReduceLROnPlateau -> Stopped at epoch {stopped_ep}, Best Val Loss: {best_vl:.4f}")
+es_model.load_state_dict(best_es_state)
+print(f"3-5. EarlyStopping (patience=8, best weights restored) + Warmup + ReduceLROnPlateau -> Stopped at epoch {stopped_ep}, Best Val Loss: {best_vl:.4f}")
 
 # 6. Gradient Accumulation + 7. Mixed Precision Training (AMP)
 amp_device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -517,16 +520,15 @@ ig_grads = torch.autograd.grad(ig_out, scaled_inputs)[0]
 ig_attr = ((x_ig - baseline_ig) * ig_grads.mean(dim=0, keepdim=True)).detach().numpy().ravel()
 print(f"10. Integrated Gradients (Test #0) -> Top Feature Idx: {int(np.argmax(np.abs(ig_attr)))} | Attr Sum: {ig_attr.sum():.4f}")
 
-# 11. Complete INT8 Inference Pipeline (All Linear Layers Quantized)
-q_fc1, dq_fc1, _ = quantize_int8_symmetric(m3_clf.fc1.weight.detach())
-q_fc2, dq_fc2, _ = quantize_int8_symmetric(m3_clf.fc2.weight.detach())
-q_out, dq_out, _ = quantize_int8_symmetric(m3_clf.out.weight.detach())
+# 11. Actual Dynamic INT8 Inference Pipeline (torch.ao.quantization)
+qint8_model = torch.ao.quantization.quantize_dynamic(
+    copy.deepcopy(m3_clf).cpu(), {nn.Linear}, dtype=torch.qint8
+)
+qint8_model.eval()
 with torch.no_grad():
-    h1 = F.relu(F.linear(X_test_t, dq_fc1, m3_clf.fc1.bias))
-    h2 = F.relu(F.linear(h1, dq_fc2, m3_clf.fc2.bias))
-    int8_probs = torch.sigmoid(F.linear(h2, dq_out, m3_clf.out.bias)).numpy().ravel()
+    int8_probs = torch.sigmoid(qint8_model(X_test_t.cpu())).numpy().ravel()
     fp32_probs = torch.sigmoid(m3_clf(X_test_t)).numpy().ravel()
 print(
-    f"11. Complete INT8 Inference -> FP32 Test ROC-AUC: {roc_auc_score(y_test_clf, fp32_probs):.4f} | "
+    f"11. Actual Dynamic INT8 Inference -> FP32 Test ROC-AUC: {roc_auc_score(y_test_clf, fp32_probs):.4f} | "
     f"INT8 Test ROC-AUC: {roc_auc_score(y_test_clf, int8_probs):.4f}"
 )
